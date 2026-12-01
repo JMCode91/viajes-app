@@ -34,6 +34,9 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 import org.springframework.web.client.HttpStatusCodeException;
 import org.springframework.web.client.RestClient;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -62,6 +65,14 @@ public class IaServiceImpl implements IaService {
     private static final String PLACES_TEXT_SEARCH_ENDPOINT = "https://maps.googleapis.com/maps/api/place/textsearch/json";
     private static final String GOOGLE_TRANSLATE_ENDPOINT = "https://translation.googleapis.com/language/translate/v2";
 
+    private static final int LIMITE_DEMO_GEMINI_DIA = 5;
+    private static final int LIMITE_DEMO_GUARDAR_IA_DIA = 3;
+    private static final int LIMITE_DEMO_TRADUCCION_DIA = 15;
+
+    private volatile LocalDate fechaContadorDemo = LocalDate.now();
+    private final AtomicInteger contadorDemoGemini = new AtomicInteger(0);
+    private final AtomicInteger contadorDemoGuardarIa = new AtomicInteger(0);
+    private final AtomicInteger contadorDemoTraduccion = new AtomicInteger(0);
     /** Plantilla del prompt que pide a Gemini el itinerario estructurado por dias
      *  junto con las paradas (ciudades/destinos) geolocalizadas de la ruta. */
     private static final String PROMPT_ITINERARIO = """
@@ -158,7 +169,10 @@ public class IaServiceImpl implements IaService {
     @Override
     public IaItinerarioResponseDTO generarItinerario(IaPromptRequestDTO request) {
         verificarConfiguracionGemini();
+        verificarLimiteDemo(contadorDemoGemini, LIMITE_DEMO_GEMINI_DIA,
+        "Has alcanzado el limite diario de generaciones con IA en la cuenta demo. Registrate gratis para uso ilimitado.");
         validarFechas(request.fechaInicio(), request.fechaFin());
+        
 
         String texto = ejecutarLlamadaGemini(
                 construirPrompt(request),
@@ -169,6 +183,8 @@ public class IaServiceImpl implements IaService {
     @Override
     @Transactional
     public ViajeResponseDTO guardarViajeGenerado(IaGuardarViajeRequestDTO request, UUID usuarioId) {
+        verificarLimiteDemo(contadorDemoGuardarIa, LIMITE_DEMO_GUARDAR_IA_DIA,
+        "Has alcanzado el limite diario de viajes IA guardados en la cuenta demo. Puedes seguir creando viajes manualmente o registrarte gratis.");
         // Verifica que el usuario autenticado exista en la base de datos.
         usuarioRepository.findById(usuarioId)
                 .orElseThrow(() -> new UsuarioNoEncontradoException(
@@ -222,16 +238,23 @@ public class IaServiceImpl implements IaService {
 
     @Override
     public ActividadIaDTO regenerarActividad(IaRegenerarActividadRequestDTO request) {
+
         verificarConfiguracionGemini();
+        verificarLimiteDemo(contadorDemoGemini, LIMITE_DEMO_GEMINI_DIA,
+        "Has alcanzado el limite diario de generaciones con IA en la cuenta demo. Registrate gratis para uso ilimitado.");
+        
 
         String json = limpiarJson(ejecutarLlamadaGemini(
                 construirPromptRegenerarActividad(request),
                 "No se pudo regenerar la actividad en este momento"));
         return parsearActividad(json);
     }
-
+    @SuppressWarnings("unchecked")
     @Override
     public TraduccionResponseDTO traducirTexto(TraduccionRequestDTO request) {
+
+        verificarLimiteDemo(contadorDemoTraduccion, LIMITE_DEMO_TRADUCCION_DIA,
+        "Has alcanzado el limite diario de traducciones en la cuenta demo. Registrate gratis para uso ilimitado.");
         if (!StringUtils.hasText(googleApiKey)) {
             throw new IaException("El servicio de traduccion no esta configurado (falta google.api.key)");
         }
@@ -563,5 +586,31 @@ public class IaServiceImpl implements IaService {
             limpio = limpio.trim();
         }
         return limpio;
+    }
+
+    private boolean esUsuarioDemo() {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth == null || auth.getAuthorities() == null) {
+            return false;
+        }
+        return auth.getAuthorities().stream()
+                .anyMatch(a -> "ROLE_DEMO".equals(a.getAuthority()));
+    }
+
+    private synchronized void verificarLimiteDemo(
+            AtomicInteger contador, int limite, String mensajeLimite) {
+        if (!esUsuarioDemo()) {
+            return;
+        }
+        LocalDate hoy = LocalDate.now();
+        if (!hoy.equals(fechaContadorDemo)) {
+            fechaContadorDemo = hoy;
+            contadorDemoGemini.set(0);
+            contadorDemoGuardarIa.set(0);
+            contadorDemoTraduccion.set(0);
+        }
+        if (contador.incrementAndGet() > limite) {
+            throw new IaException(mensajeLimite);
+        }
     }
 }

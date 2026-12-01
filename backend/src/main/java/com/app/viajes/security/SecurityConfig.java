@@ -14,7 +14,8 @@ import org.springframework.security.web.authentication.UsernamePasswordAuthentic
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
-
+import org.springframework.http.HttpStatus;
+import org.springframework.security.web.authentication.HttpStatusEntryPoint;
 import java.util.List;
 
 @Configuration
@@ -43,23 +44,17 @@ public class SecurityConfig {
         http
                 .cors(cors -> cors.configurationSource(corsConfigurationSource()))
                 .csrf(csrf -> csrf.disable())
-                // Ciberseguridad: Evita que incrusten tu web en iframes falsos (Clickjacking)
                 .headers(headers -> headers.frameOptions(frame -> frame.sameOrigin()))
                 .sessionManagement(session ->
                         session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .exceptionHandling(ex -> ex
+                        // Token ausente, inválido o caducado -> 401 (el front cierra sesión)
+                        // Usuario autenticado sin rol suficiente (DEMO) -> 403 (el front no cierra sesión)
+                        .authenticationEntryPoint(new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED)))
                 .authorizeHttpRequests(auth -> auth
-                        // 1. El login y registro siempre son públicos
-                        .requestMatchers("/api/auth/**").permitAll()
-                        
-                        // 2. BLINDAJE DEL BACKEND: Cualquier llamada a tu API requiere token JWT
-                        // Todo el mundo con un token válido puede leer (GET)
-                        .requestMatchers(org.springframework.http.HttpMethod.GET, "/api/**").authenticated()
-                        // PERO solo los usuarios reales pueden escribir, modificar o borrar datos (gastando cuota de Gemini/BD)
-                        .requestMatchers("/api/**").hasAuthority("USER")
-                        
-                        // 3. ENRUTAMIENTO FRONTEND: Dejamos pasar todo lo demás (estáticos y rutas virtuales)
-                        // Así evitamos el 403 y permitimos que SpaErrorController devuelva el index.html
-                        .anyRequest().permitAll())
+                    .requestMatchers("/api/auth/**").permitAll()
+                    .requestMatchers("/api/**").hasAnyRole("USER", "ADMIN", "DEMO")
+                    .anyRequest().permitAll())
                 .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class);
 
         return http.build();
